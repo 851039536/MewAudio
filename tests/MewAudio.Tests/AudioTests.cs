@@ -8,13 +8,16 @@ namespace MewAudio.Tests
 {
     /// <summary>
     /// AudioHelper 音频帮助类的单元测试。
-    /// 说明：本类大部分功能依赖本机声卡（NAudio 的 MMDeviceEnumerator / WaveInEvent），
-    /// 在无音频设备的 CI 环境中可能提前失败，因此断言集中在三类与硬件无关的契约上：
-    /// 1) 参数校验（SetVolume / SetAllRecordingVolume 越界抛 ArgumentOutOfRangeException）；
+    /// 说明：设备、音量、录音相关用例依赖本机声卡；这些用例通过 Record.Exception 捕获环境异常后提前返回，
+    /// 只断言与硬件无关的契约：
+    /// 1) 参数校验（SetVolume / SetAllRecordingVolume 越界抛 ArgumentOutOfRangeException，且在访问设备前完成）；
     /// 2) 返回值契约（集合非 null、设备名称非空白、音量在 0..1、状态字符串非空白）；
     /// 3) 不抛未预期异常（Record.Exception + IsNotType）。
     /// 需要交互或依赖音频文件的用例一律不写入磁盘，使用临时目录并在 Dispose 中清理。
+    /// 与录音用例共用 "AudioHardware" 集合，避免并行操作同一设备。
     /// </summary>
+    [Collection("AudioHardware")]
+    [Trait("Category","Hardware")]
     public class AudioTests : IDisposable
     {
         private readonly string _testDir;
@@ -43,13 +46,14 @@ namespace MewAudio.Tests
         #region 参数校验（与硬件无关）
 
         /// <summary>
-        /// 验证 SetVolume 在音量值超出 0.0-1.0 范围时抛出 ArgumentOutOfRangeException。
+        /// 验证 SetVolume 在音量值超出 0.0-1.0 范围或为 NaN 时抛出 ArgumentOutOfRangeException。
         /// </summary>
         [Theory]
         [InlineData(-0.1f)]
         [InlineData(1.1f)]
         [InlineData(2.0f)]
         [InlineData(-100f)]
+        [InlineData(float.NaN)]
         public void SetVolume_WithOutOfRangeValue_ThrowsArgumentOutOfRange(float volume)
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => AudioHelper.SetVolume(volume));
@@ -174,6 +178,8 @@ namespace MewAudio.Tests
             Assert.False(string.IsNullOrWhiteSpace(ret));
             Assert.True(float.TryParse(ret,out float peakValue),$"峰值电平应为数字，实际: {ret}");
             Assert.True(peakValue >= 0f,"峰值电平不应为负数");
+            Assert.True(float.TryParse(ret,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out _),
+                        $"峰值电平应使用区域无关格式，实际: {ret}");
         }
 
         /// <summary>

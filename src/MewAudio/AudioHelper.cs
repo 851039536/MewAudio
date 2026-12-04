@@ -2,11 +2,10 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+using System.Globalization;
 using System.Media;
+using System.Runtime.InteropServices;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace MewAudio
 {
@@ -18,267 +17,85 @@ namespace MewAudio
     {
         #region 初始化音频设备
 
-        private static readonly MMDevice device;
-        private static readonly AudioEndpointVolume endpointVolume;
+        private static readonly object _deviceLock = new object();
+        private static MMDevice _device;
+        private static AudioEndpointVolume _endpointVolume;
 
         /// <summary>
-        /// 初始化音频设备
+        /// 获取默认播放设备；首次访问时才解析，避免纯计算 API 也依赖声卡
         /// </summary>
-        static AudioHelper()
+        private static MMDevice GetDefaultRenderDevice()
         {
-            // 获取默认音频输出设备
-            var enumerator = new MMDeviceEnumerator();
-            device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia);
-            // 获取音频设备的音量控制
-            endpointVolume = device.AudioEndpointVolume;
+            lock(_deviceLock)
+            {
+                if(!IsDeviceUsable(_device))
+                {
+                    ResetDeviceCache();
+                    // MMDevice 独立于枚举器存活，枚举器用完即可释放
+                    using(var enumerator = new MMDeviceEnumerator())
+                    {
+                        _device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia);
+                    }
+                    _endpointVolume = _device.AudioEndpointVolume;
+                }
+
+                return _device;
+            }
         }
 
-        #endregion
-
-        #region 控制台录音播放
-
-        #region 录音配置
-
-        private static WaveInEvent _audioRecorder;
-        private static WaveFileWriter _audioWriter;
-
         /// <summary>
-        /// 记录已录制的秒数
+        /// 获取默认播放设备的音量控制接口
         /// </summary>
-        public static int SecondsRecorded { get; private set; }
-
-        /// <summary>
-        /// 录音数据可用时的回调处理
-        /// </summary>
-        /// <param name="sender">触发事件的对象</param>
-        /// <param name="e">事件数据</param>
-        private static void OnRecordingDataAvailable(object sender,WaveInEventArgs e)
+        private static AudioEndpointVolume GetEndpointVolume()
         {
-            // 写入录音数据
-            _audioWriter.Write(e.Buffer,0,e.BytesRecorded);
-            // 计算已录制的秒数
-            SecondsRecorded = (int)_audioWriter.Length / _audioWriter.WaveFormat.AverageBytesPerSecond;
+            lock(_deviceLock)
+            {
+                GetDefaultRenderDevice();
+                return _endpointVolume;
+            }
         }
 
-        #endregion
+        /// <summary>
+        /// 判断缓存的设备是否仍可用（被拔掉或停用后要重新解析）
+        /// </summary>
+        private static bool IsDeviceUsable(MMDevice device)
+        {
+            if(device == null)
+                return false;
 
-        #region 开始录音，限控制台程序
-        /// <summary>
-        /// 开始录音，限控制台程序
-        /// </summary>
-        /// <param name="filePath">录音文件保存路径</param>
-        /// <returns>录音启动结果，"True"表示成功，"False"加上错误信息表示失败</returns>
-        public static string StartRecording(string filePath)
-        {
-            return StartRecordingAsync(filePath).GetAwaiter().GetResult();
-        }
-        /// <summary>
-        /// 异步开始录音，限控制台程序
-        /// </summary>
-        /// <param name="filePath">录音文件保存路径</param>
-        /// <returns>录音启动结果，"True"表示成功，"False"加上错误信息表示失败</returns>
-        public static async Task<string> StartRecordingAsync(string filePath)
-        {
             try
             {
-                // 使用Task.Run将录音操作放到线程池线程中执行
-                return await Task.Run(() =>
-                {
-                    // 初始化录音设备
-                    _audioRecorder = new WaveInEvent();
-                    // 设置录音数据可用时的回调
-                    _audioRecorder.DataAvailable += OnRecordingDataAvailable;
-                    // 初始化音频写入器
-                    _audioWriter = new WaveFileWriter(filePath, _audioRecorder.WaveFormat);
-                    // 开始录音
-                    _audioRecorder.StartRecording();
-                    return "True";
-                }).ConfigureAwait(false);
+                return device.State == DeviceState.Active;
             }
-            catch (Exception ex)
+            catch(COMException)
             {
-                return $"[False]{ex.Message}";
+                return false;
             }
         }
-        #endregion
-
-        #region 停止录音
 
         /// <summary>
-        /// 停止录音
+        /// 丢弃缓存的默认播放设备
         /// </summary>
-        public static void StopRecording()
+        private static void ResetDeviceCache()
         {
-            _audioRecorder?.StopRecording();
-            _audioRecorder?.Dispose();
-            _audioWriter?.Close();
-            _audioWriter = null;
+            if(_device != null)
+            {
+                try { _device.Dispose(); } catch(COMException) { }
+                _device = null;
+            }
+
+            _endpointVolume = null;
         }
 
-        #endregion
-
-        #region 新增音频分析功能
-
         /// <summary>
-        /// 音频分析工具类 (与录音功能完全分离)
+        /// 丢弃缓存的默认播放设备，下次访问时重新解析。
+        /// 系统切换了默认输出设备、或设备被拔插后调用；不调用时继续操作旧设备。
         /// </summary>
-        public static class AudioAnalyzer
+        public static void RefreshAudioDevice()
         {
-            /// <summary>
-            /// 从音频文件分析分贝值和主频率
-            /// </summary>
-            /// <param name="audioFilePath">音频文件路径</param>
-            /// <param name="decibel">输出的分贝值</param>
-            /// <param name="dominantFrequency">输出的主频率(kHz)</param>
-            /// <returns>是否分析成功</returns>
-            public static bool AnalyzeAudioFile(string audioFilePath,out float decibel,out float dominantFrequency)
+            lock(_deviceLock)
             {
-                decibel = 0;
-                dominantFrequency = 0;
-                try
-                {
-                    using(var audioFile = new AudioFileReader(audioFilePath))
-                    {
-                        return AnalyzeWaveStream(audioFile,out decibel,out dominantFrequency);
-                    }
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            /// <summary>
-            /// 从字节数组分析分贝值和主频率
-            /// </summary>
-            /// <param name="audioData">音频数据</param>
-            /// <param name="waveFormat">音频格式</param>
-            /// <param name="decibel">输出的分贝值</param>
-            /// <param name="dominantFrequency">输出的主频率(kHz)</param>
-            /// <returns>是否分析成功</returns>
-            public static bool AnalyzeAudioData(byte[] audioData,WaveFormat waveFormat,out float decibel,out float dominantFrequency)
-            {
-                decibel = 0;
-                dominantFrequency = 0;
-                try
-                {
-                    using(var memoryStream = new MemoryStream(audioData))
-                        using(var waveStream = new RawSourceWaveStream(memoryStream,waveFormat))
-                        {
-                            return AnalyzeWaveStream(waveStream,out decibel,out dominantFrequency);
-                        }
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            /// <summary>
-            /// 从 Wave 流分析音频
-            /// </summary>
-            private static bool AnalyzeWaveStream(WaveStream waveStream,out float decibel,out float dominantFrequency)
-            {
-                decibel = 0;
-                dominantFrequency = 0;
-                try
-                {
-                    // 读取整个音频数据到缓冲区
-                    byte[] buffer = new byte[waveStream.Length];
-                    int bytesRead = waveStream.Read(buffer,0,buffer.Length);
-                    if(bytesRead == 0)
-                        return false;
-                    // 计算分贝值
-                    decibel = CalculateDecibelLevel(buffer,waveStream.WaveFormat);
-                    // 计算主频率
-                    dominantFrequency = CalculateDominantFrequency(buffer,waveStream.WaveFormat) / 1000f; // 转换为kHz
-                    return true;
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            /// <summary>
-            /// 计算分贝值
-            /// </summary>
-            /// <param name="audioData">音频数据</param>
-            /// <param name="format">音频格式</param>
-            /// <returns>分贝值，静音时返回 <see cref="float.MinValue"/></returns>
-            private static float CalculateDecibelLevel(byte[] audioData,WaveFormat format)
-            {
-                float max = 0;
-                if(format.BitsPerSample == 16)
-                {
-                    for(int i = 0 ; i < audioData.Length ; i += 2)
-                    {
-                        short sample = BitConverter.ToInt16(audioData,i);
-                        float sample32 = sample / 32768f;
-                        if(sample32 < 0) sample32 = -sample32;
-                        if(sample32 > max) max = sample32;
-                    }
-                } else if(format.BitsPerSample == 32)
-                {
-                    for(int i = 0 ; i < audioData.Length ; i += 4)
-                    {
-                        float sample = BitConverter.ToSingle(audioData,i);
-                        if(sample < 0) sample = -sample;
-                        if(sample > max) max = sample;
-                    }
-                }
-
-                if(max == 0)
-                    return float.MinValue; // 静音
-                return 20 * (float)Math.Log10(max);
-            }
-
-            /// <summary>
-            /// 计算主频率(Hz)
-            /// </summary>
-            /// <param name="audioData">音频数据</param>
-            /// <param name="format">音频格式</param>
-            /// <returns>主频率，限制在 20~20000Hz</returns>
-            private static float CalculateDominantFrequency(byte[] audioData,WaveFormat format)
-            {
-                // 转换为浮点样本
-                float[] samples;
-                if(format.BitsPerSample == 16)
-                {
-                    samples = new float[audioData.Length / 2];
-                    for(int i = 0 ; i < audioData.Length ; i += 2)
-                    {
-                        short sample = BitConverter.ToInt16(audioData,i);
-                        samples[i / 2] = sample / 32768f;
-                    }
-                } else if(format.BitsPerSample == 32)
-                {
-                    samples = new float[audioData.Length / 4];
-                    for(int i = 0 ; i < audioData.Length ; i += 4)
-                    {
-                        samples[i / 4] = BitConverter.ToSingle(audioData,i);
-                    }
-                } else
-                {
-                    return 0;
-                }
-
-                // 简单的频率分析(实际应用中应使用FFT)
-                // 这里简化为寻找过零率最高的频率范围
-                int zeroCrossings = 0;
-                for(int i = 1 ; i < samples.Length ; i++)
-                {
-                    if(Math.Sign(samples[i - 1]) != Math.Sign(samples[i]))
-                    {
-                        zeroCrossings++;
-                    }
-                }
-
-                // 估算频率(Hz)
-                float duration = (float)samples.Length / format.SampleRate;
-                float estimatedFrequency = zeroCrossings / (2 * duration);
-                // 限制在可听范围内
-                return Math.Max(20,Math.Min(20000,estimatedFrequency));
+                ResetDeviceCache();
             }
         }
 
@@ -300,7 +117,11 @@ namespace MewAudio
                 // 使用NAudio的WaveFileReader检查文件是否有效
                 using(var reader = new WaveFileReader(filePath))
                 {
-                    if(reader.WaveFormat.Encoding != WaveFormatEncoding.Pcm && reader.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat)
+                    WaveFormat format = NormalizeSampleFormat(reader.WaveFormat);
+                    // SoundPlayer 只能播 8/16 位 PCM：浮点或 24/32 位会“播放成功但没声音”
+                    if(format == null ||
+                       format.Encoding != WaveFormatEncoding.Pcm ||
+                       (format.BitsPerSample != 8 && format.BitsPerSample != 16))
                     {
                         return "False 不支持的音频编码格式";
                     }
@@ -328,26 +149,32 @@ namespace MewAudio
 
         #endregion
 
-        #endregion
-
         #region 音频功能
 
         #region 播放当前设备音乐
 
+        private static readonly object _playbackLock = new object();
+        private static SoundPlayer _musicPlayer;
+
         /// <summary>
         /// 播放当前设备音乐
         /// </summary>
-        /// <param name="filePath">音频文件路径</param>
+        /// <param name="filePath">音频文件路径（只支持 wav）</param>
         /// <returns>是否成功发起播放</returns>
         public static bool PlayMusic(string filePath)
         {
             try
             {
-                using(var player = new SoundPlayer(filePath))
+                var player = new SoundPlayer(filePath);
+                lock(_playbackLock)
                 {
-                    player.Play();
-                    return true;
+                    // 先停掉上一次播放，避免两个 SoundPlayer 叠加
+                    StopMusicCore();
+                    _musicPlayer = player;
                 }
+
+                player.Play();
+                return true;
             }
             catch(Exception)
             {
@@ -361,8 +188,12 @@ namespace MewAudio
         /// <param name="filePath">文件路径</param>
         /// <param name="sel">等待时间（毫秒）</param>
         /// <returns>是否成功发起播放</returns>
+        /// <exception cref="ArgumentOutOfRangeException">等待时间为负数</exception>
         public static bool PlayMusic(string filePath,int sel)
         {
+            if(sel < 0)
+                throw new ArgumentOutOfRangeException(nameof(sel),@"等待时间不能为负数");
+
             bool ret = PlayMusic(filePath);
             Thread.Sleep(sel);
             StopMusic();
@@ -370,15 +201,15 @@ namespace MewAudio
         }
 
         /// <summary>
-        /// 停止音乐
+        /// 停止音乐；可重复调用，不抛异常
         /// </summary>
         public static void StopMusic()
         {
             try
             {
-                using(var player = new SoundPlayer())
+                lock(_playbackLock)
                 {
-                    player.Stop();
+                    StopMusicCore();
                 }
             }
             catch(Exception)
@@ -387,17 +218,37 @@ namespace MewAudio
             }
         }
 
+        /// <summary>
+        /// 停止并释放当前播放器（调用方需持有 <see cref="_playbackLock"/>）
+        /// </summary>
+        private static void StopMusicCore()
+        {
+            SoundPlayer player = _musicPlayer;
+            _musicPlayer = null;
+            if(player == null)
+                return;
+
+            try
+            {
+                player.Stop();
+            }
+            finally
+            {
+                player.Dispose();
+            }
+        }
+
         #endregion
 
         #region 获取当前音频设备名称
 
         /// <summary>
-        /// 获取当前音频设备名称
+        /// 获取当前音频设备名称（默认播放设备的端点名，如“扬声器 (Realtek(R) Audio)”）
         /// </summary>
         /// <returns>音频设备名称</returns>
         public static string GetDeviceName()
         {
-            return device.FriendlyName;
+            return GetDefaultRenderDevice().FriendlyName;
         }
 
         #endregion
@@ -407,18 +258,23 @@ namespace MewAudio
         /// <summary>
         /// 获取默认音频捕获设备的峰值电平
         /// </summary>
-        /// <returns>峰值电平的字符串表示</returns>
+        /// <returns>峰值电平的字符串表示（InvariantCulture，可直接解析）</returns>
         public static string GetDefaultPeakValue()
         {
+            return GetDefaultPeakValueAsFloat().ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 获取默认音频捕获设备的峰值电平（数值形式）
+        /// </summary>
+        /// <returns>0.0 到 1.0 的峰值电平</returns>
+        public static float GetDefaultPeakValueAsFloat()
+        {
             using(var enumerator = new MMDeviceEnumerator())
+            using(var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture,Role.Console))
             {
-                // 获取默认音频捕获设备
-                var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture,Role.Console);
                 // 获取音频设备的峰值电平信息
-                var meterInfo = device.AudioMeterInformation;
-                // 获取当前的峰值电平值
-                float peakValue = meterInfo.MasterPeakValue;
-                return $"{peakValue}";
+                return device.AudioMeterInformation.MasterPeakValue;
             }
         }
 
@@ -427,28 +283,33 @@ namespace MewAudio
         #region 读取音频设备信息
 
         /// <summary>
-        /// 读取当前音频设备信息
+        /// 读取默认录音设备信息（沿用迁出前的 Capture + Console 角色）
         /// </summary>
         /// <returns>设备名、设备友好名、状态、数据流与设备 ID 组成的列表</returns>
         public static List<string> GetAudioDeviceInfo()
         {
             var name = new List<string>();
-            var enumerator = new MMDeviceEnumerator();
-            var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture,Role.Console);
-            name.Add(device.FriendlyName);
-            name.Add(device.DeviceFriendlyName);
-            name.Add(device.State.ToString());
-            name.Add(device.DataFlow.ToString());
-            name.Add(device.ID);
+            using(var enumerator = new MMDeviceEnumerator())
+            using(var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture,Role.Console))
+            {
+                name.Add(device.FriendlyName);
+                name.Add(device.DeviceFriendlyName);
+                name.Add(device.State.ToString());
+                name.Add(device.DataFlow.ToString());
+                name.Add(device.ID);
+            }
+
             return name;
         }
 
         #endregion
 
-        #region 读取音频设备信息
+        #region 获取所有扬声器设备名称
 
         /// <summary>
-        /// 获取系统中所有扬声器设备的名称
+        /// 获取系统中所有扬声器设备的名称。
+        /// 注意：返回的是驱动层的设备名（DeviceFriendlyName），与 <see cref="GetAllSpeakers"/>
+        /// 返回的端点名（FriendlyName）不是同一个字符串，沿用迁出前的行为。
         /// </summary>
         /// <returns>扬声器设备名称的列表</returns>
         public static List<string> GetSpeakerDeviceNames()
@@ -457,13 +318,18 @@ namespace MewAudio
             try
             {
                 // 获取所有扬声器设备
-                var deviceEnumerator = new MMDeviceEnumerator();
-                var devices = deviceEnumerator.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active);
-
-                // 遍历并添加每个扬声器的名称到列表中
-                foreach(var device in devices)
+                using(var deviceEnumerator = new MMDeviceEnumerator())
                 {
-                    speakerNames.Add(device.DeviceFriendlyName);
+                    var devices = deviceEnumerator.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active);
+
+                    // 遍历并添加每个扬声器的名称到列表中
+                    foreach(var device in devices)
+                    {
+                        using(device)
+                        {
+                            speakerNames.Add(device.DeviceFriendlyName);
+                        }
+                    }
                 }
             }
             catch(Exception ex)
@@ -488,7 +354,7 @@ namespace MewAudio
         /// <returns>当前音量值，范围为0.0到1.0</returns>
         public static float GetVolume()
         {
-            return endpointVolume.MasterVolumeLevelScalar;
+            return GetEndpointVolume().MasterVolumeLevelScalar;
         }
 
         #endregion
@@ -501,7 +367,7 @@ namespace MewAudio
         /// <returns>当前静音状态</returns>
         public static bool GetMute()
         {
-            return endpointVolume.Mute;
+            return GetEndpointVolume().Mute;
         }
 
         #endregion
@@ -514,7 +380,7 @@ namespace MewAudio
         /// <returns>音频设备状态</returns>
         public static string GetDeviceState()
         {
-            return device.State.ToString();
+            return GetDefaultRenderDevice().State.ToString();
         }
 
         #endregion
@@ -525,14 +391,15 @@ namespace MewAudio
         /// 设置全局音量
         /// </summary>
         /// <param name="volume">音量值，范围为0.0到1.0</param>
+        /// <exception cref="ArgumentOutOfRangeException">音量越界或为 NaN</exception>
         public static void SetVolume(float volume)
         {
-            if(volume < 0.0f || volume > 1.0f)
+            if(float.IsNaN(volume) || volume < 0.0f || volume > 1.0f)
             {
                 throw new ArgumentOutOfRangeException(nameof(volume),@"音量值必须在0.0到1.0之间");
             }
 
-            endpointVolume.MasterVolumeLevelScalar = volume;
+            GetEndpointVolume().MasterVolumeLevelScalar = volume;
             Console.WriteLine($@"音量已设置为 {volume * 100}%");
         }
 
@@ -546,7 +413,7 @@ namespace MewAudio
         /// <param name="mute">是否静音</param>
         public static void SetMute(bool mute)
         {
-            endpointVolume.Mute = mute;
+            GetEndpointVolume().Mute = mute;
             Console.WriteLine(mute ? "已静音" : "已取消静音");
         }
 
@@ -559,8 +426,9 @@ namespace MewAudio
         /// </summary>
         public static void ToggleMute()
         {
-            endpointVolume.Mute = !endpointVolume.Mute;
-            Console.WriteLine(endpointVolume.Mute ? "已静音" : "已取消静音");
+            AudioEndpointVolume volume = GetEndpointVolume();
+            volume.Mute = !volume.Mute;
+            Console.WriteLine(volume.Mute ? "已静音" : "已取消静音");
         }
 
         #endregion
@@ -575,21 +443,26 @@ namespace MewAudio
         /// 设置所有录音设备的音量
         /// </summary>
         /// <param name="volume">音量值，范围从0.0（静音）到1.0（最大音量）</param>
+        /// <exception cref="ArgumentOutOfRangeException">音量越界或为 NaN</exception>
         public static void SetAllRecordingVolume(float volume)
         {
-            if(volume < 0.0f || volume > 1.0f)
+            if(float.IsNaN(volume) || volume < 0.0f || volume > 1.0f)
             {
                 throw new ArgumentOutOfRangeException(nameof(volume),@"False 音量值必须在0.0到1.0之间");
             }
 
-            // 获取所有录音设备
-            var enumerator = new MMDeviceEnumerator();
-            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture,DeviceState.Active);
-            // 设置每个录音设备的音量
-            foreach(var ret in devices)
+            // 获取所有录音设备并逐个设置
+            using(var enumerator = new MMDeviceEnumerator())
             {
-                ret.AudioEndpointVolume.MasterVolumeLevelScalar = volume;
-                Console.WriteLine($@"设置设备 {ret.FriendlyName} 的音量为 {volume * 100}%");
+                var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture,DeviceState.Active);
+                foreach(var device in devices)
+                {
+                    using(device)
+                    {
+                        device.AudioEndpointVolume.MasterVolumeLevelScalar = volume;
+                        Console.WriteLine($@"设置设备 {device.FriendlyName} 的音量为 {volume * 100}%");
+                    }
+                }
             }
         }
 
@@ -603,9 +476,7 @@ namespace MewAudio
         /// <returns>录音设备名称列表</returns>
         public static List<string> GetAllMicrophones()
         {
-            var enumerator = new MMDeviceEnumerator();
-            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture,DeviceState.Active);
-            return devices.Select(ret => ret.FriendlyName).ToList();
+            return GetActiveDeviceNames(DataFlow.Capture);
         }
 
         /// <summary>
@@ -614,103 +485,31 @@ namespace MewAudio
         /// <returns>播放设备名称列表</returns>
         public static List<string> GetAllSpeakers()
         {
-            var enumerator = new MMDeviceEnumerator();
-            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active);
-            return devices.Select(ret => ret.FriendlyName).ToList();
+            return GetActiveDeviceNames(DataFlow.Render);
         }
 
-        #endregion
-
-        #endregion
-
-        #region 音频静音检测
-
         /// <summary>
-        /// 分贝值转幅度值：10^(dB/20)。例如 -60dB → 0.001。
+        /// 枚举指定数据流的活动设备端点名（FriendlyName）
         /// </summary>
-        /// <param name="dB">分贝值</param>
-        /// <returns>幅度值</returns>
-        public static float DecibelToAmplitude(float dB)
+        private static List<string> GetActiveDeviceNames(DataFlow dataFlow)
         {
-            return (float)Math.Pow(10,dB / 20.0);
-        }
-
-        // 默认静音阈值（根据16位PCM音频标准化）
-        private const float DefaultSilenceThreshold = 0.0005f; // 约-66dB
-
-        /// <summary>
-        /// 检测音频文件是否包含有效音频
-        /// </summary>
-        /// <param name="filePath">音频文件路径</param>
-        /// <param name="silenceThreshold">静音阈值（0-1.0）</param>
-        /// <param name="minDuration">有效音频最小持续时间（秒）</param>
-        /// <returns>是否包含有效音频</returns>
-        public static bool ContainsValidAudio(string filePath,
-                                              float silenceThreshold = DefaultSilenceThreshold,
-                                              double minDuration = 0.5)
-        {
-            using(var reader = new WaveFileReader(filePath))
+            var names = new List<string>();
+            using(var enumerator = new MMDeviceEnumerator())
             {
-                // 验证音频格式
-                if(reader.WaveFormat.Encoding != WaveFormatEncoding.Pcm &&
-                   reader.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat)
+                var devices = enumerator.EnumerateAudioEndPoints(dataFlow,DeviceState.Active);
+                foreach(var device in devices)
                 {
-                    throw new NotSupportedException("仅支持PCM/IEEE浮点格式音频");
-                }
-
-                int bytesPerSample = reader.WaveFormat.BitsPerSample / 8;
-                byte[] sampleBuffer = new byte[reader.WaveFormat.SampleRate * bytesPerSample]; // 1秒缓冲区
-                int bytesRead;
-                double validDuration = 0;
-
-                while((bytesRead = reader.Read(sampleBuffer,0,sampleBuffer.Length)) > 0)
-                {
-                    if(IsAudioActive(sampleBuffer,bytesRead,reader.WaveFormat,silenceThreshold))
+                    using(device)
                     {
-                        validDuration += (double)bytesRead / reader.WaveFormat.AverageBytesPerSecond;
-
-                        if(validDuration >= minDuration)
-                            return true;
-                    } else
-                    {
-                        validDuration = 0; // 重置有效时长计数器
+                        names.Add(device.FriendlyName);
                     }
-                }
-
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 检测音频缓冲区是否包含有效信号
-        /// </summary>
-        private static bool IsAudioActive(byte[] buffer,int bytesRead,WaveFormat format,float threshold)
-        {
-            float maxAmplitude = 0f;
-            if(format.Encoding == WaveFormatEncoding.Pcm)
-            {
-                if(format.BitsPerSample == 16)
-                {
-                    // 16位PCM处理
-                    for(int i = 0 ; i < bytesRead ; i += 2)
-                    {
-                        short sample = BitConverter.ToInt16(buffer,i);
-                        float sampleAmplitude = Math.Abs(sample / 32768f);
-                        maxAmplitude = Math.Max(maxAmplitude,sampleAmplitude);
-                    }
-                }
-            } else if(format.Encoding == WaveFormatEncoding.IeeeFloat)
-            {
-                // 32位浮点处理
-                for(int i = 0 ; i < bytesRead ; i += 4)
-                {
-                    float sample = BitConverter.ToSingle(buffer,i);
-                    maxAmplitude = Math.Max(maxAmplitude,Math.Abs(sample));
                 }
             }
 
-            return maxAmplitude > threshold;
+            return names;
         }
+
+        #endregion
 
         #endregion
     }

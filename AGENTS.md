@@ -25,7 +25,7 @@
 
 ```bash
 dotnet build MewAudio.sln -c Debug    # 0 warning / 0 error
-dotnet test  MewAudio.sln -c Debug    # 当前 29 passed
+dotnet test  MewAudio.sln -c Debug    # 当前 64 passed
 ```
 
 - 交付前至少跑通 build + test；测试失败不得声称完成。
@@ -40,15 +40,15 @@ dotnet test  MewAudio.sln -c Debug    # 当前 29 passed
 | 位置 | 约定 |
 |------|------|
 | `StartRecording` 失败返回值 | `"[False]" + 异常信息`（注意是中括号前缀） |
-| `PlayRecording` 失败返回值 | `"False ..."`（无中括号）；用户取消返回 `"False 播放取消"` |
+| `PlayRecording` 失败返回值 | `"False ..."`（无中括号）；用户取消返回 `"False 播放取消"`；只接受 8/16bit PCM |
 | `PlayMusic` / `AnalyzeAudioFile` 失败 | 返回 `false`；分析失败时两个 `out` 为 `0` |
-| `StartRecording` | 同步方法内部 `StartRecordingAsync(...).GetAwaiter().GetResult()`，捕获所有异常 |
+| `StartRecording` | 先 `StopRecording()` 再启动，同步方法内部 `StartRecordingAsync(...).GetAwaiter().GetResult()`，捕获所有异常；采样率/声道非法在启动前抛 `ArgumentOutOfRangeException` |
 | `StopRecording` / `StopMusic` | 可重复调用，不抛异常 |
-| 静态构造函数 | 首次访问任意成员即初始化默认**播放**设备；设备缺失时抛异常，不加兜底 |
-| `SetVolume` / `SetAllRecordingVolume` | 入参超 `0..1` 抛 `ArgumentOutOfRangeException`；`SetAllRecordingVolume` 的消息带 `"False "` 前缀 |
-| `GetSpeakerDeviceNames` | 内部 try-catch，失败时返回空列表并写 `Console` |
-| `AnalyzeAudioFile` | `decibel` 为峰值 `20*log10(max)`；静音返回 `float.MinValue`；主频率为过零率估算并夹在 20~20000Hz，除以 1000 以 kHz 输出 |
-| `ContainsValidAudio` | 默认阈值 `0.0005f`（≈-66dB）、最短 0.5s；连续有效段被打断即清零；非 PCM/IEEE 抛 `NotSupportedException`；文件不存在直接抛 |
+| 默认播放设备 | 首次访问设备相关成员时懒加载；设备缺失时抛 `COMException`，不加兜底；`RefreshAudioDevice()` 可刷新；纯计算成员（`DecibelToAmplitude`、`ContainsValidAudio`）不触发设备解析 |
+| `SetVolume` / `SetAllRecordingVolume` | 入参超 `0..1` 或为 `NaN` 抛 `ArgumentOutOfRangeException`；`SetAllRecordingVolume` 的消息带 `"False "` 前缀 |
+| `GetSpeakerDeviceNames` | 内部 try-catch，失败时返回空列表并写 `Console`；返回 `DeviceFriendlyName`（`GetAllSpeakers` 返回 `FriendlyName`，两者不同，勿统一） |
+| `AnalyzeAudioFile` / `AnalyzeAudioData` | `decibel` 为各声道峰值 `20*log10(max)`；静音返回 `float.MinValue`；主频率按声道去直流后用过零率估算、取能量最大声道，夹在 20~20000Hz，除以 1000 以 kHz 输出；支持 8/16/24/32 位 PCM、32 位浮点与 `WAVE_FORMAT_EXTENSIBLE`；分块流式读取 |
+| `ContainsValidAudio` | 默认阈值 `0.0005f`（≈-66dB）、最短 0.5s；连续有效段被打断即清零；无法解码的编码才抛 `NotSupportedException`；文件不存在直接抛 |
 | `PlayRecording` | 先 `StopRecording()`，用 `WaveFileReader` 校验编码后 `SoundPlayer.PlayLooping()` + `MessageBox` 确认 |
 
 ## 代码风格（跟随现有代码）
@@ -58,15 +58,19 @@ dotnet test  MewAudio.sln -c Debug    # 当前 29 passed
 - 公开成员写中文 `/// <summary>`；注释说明“为什么”，不复述代码。
 - 私有字段 `_camelCase`；固定值（阈值、采样率）用 `const`。
 - 字符串插值优先 `$"..."`；与 `Console` 交互的输出保持中文文案不变。
-- 拆分：单文件硬上限 1000 行；`AudioHelper.cs` 已 ~690 行，新增音频能力优先新建
-  `partial` 文件（如 `AudioHelper.Recording.cs`），不要继续堆在单文件里。
+- 拆分：单文件硬上限 1000 行；`AudioHelper.cs` 已拆到 ~500 行，录音/分析/采样解码分别在
+  `AudioHelper.Recording.cs` / `AudioHelper.Analysis.cs` / `AudioHelper.Samples.cs`，
+  新增音频能力优先新建 `partial` 文件，不要继续堆在单文件里。
 
 ## 测试约定
 
 - xUnit；命名 `被测方法_场景_预期`；断言失败消息用中文。
 - 测试方法必须有中文 `/// <summary>`，且必须有真实 `Assert`；不得写恒真断言。
 - 依赖设备的用例沿用现有写法：先 `Record.Exception`，捕获到环境异常就 `return`（环境降级），
-  只断言与硬件无关的契约（参数校验、集合非 null、音量区间、返回值前缀）。
+  只断言与硬件无关的契约（参数校验、集合非 null、音量区间、返回值前缀）；类上标
+  `[Trait("Category","Hardware")]` 并加入 `"AudioHardware"` 集合，避免并行抢占设备。
+- 音频分析与静音检测必须用 `WavFixture` 合成 WAV（8/16/24/32 位、浮点、EXTENSIBLE），
+  这些用例不允许依赖声卡；新增格式支持时同步扩 `WavFixture.SupportedFormatKeys`。
 - 临时文件一律 `Path.GetTempPath()` + GUID，`Dispose` 中清理；禁止写死本机路径。
 - 不要写会改变用户音量/静音的“持久副作用”用例；现有往返用例都在 `finally` 中恢复原值，
   新增用例照此办理。

@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+
+      - name: Restore
+        run: dotnet restore MewAudio.sln
+
+      - name: Build
+        run: dotnet build MewAudio.sln -c Release --no-restore
+
+      - name: Test
+        # 无音频设备的环境只能跑非硬件用例；设备用例标了 Category=Hardware
+        run: dotnet test MewAudio.sln -c Release --no-build --filter "Category!=Hardware"

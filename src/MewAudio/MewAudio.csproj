@@ -7,6 +7,9 @@
     <Version>1.0.0</Version>
     <PackageId>MewAudio</PackageId>
     <PackageTags>audio;naudio;wasapi;recording;windows;net48</PackageTags>
+    <!-- 对外发布 NuGet 时带上 XML 注释与 README -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,5 +18,9 @@
 
   <ItemGroup>
     <PackageReference Include="NAudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>
