@@ -3,6 +3,9 @@
 独立 .NET Framework 4.8 音频类库，由 `MewTool` 解决方案的 `MewTool.Audio` 迁出（2026-12），
 对外命名空间 `MewAudio`，入口类 `AudioHelper`。**不依赖 MewTool 任何项目**。
 
+> 命名来源：遵循 MewTool 的「迁出模块的命名约定」——仓库/程序集/命名空间取 `Mew` + 功能名，
+> 入口类去掉 `M_` 前缀（`MAudioHelper` → `AudioHelper`）。后续迁出模块沿用同一规则，不要改成 `AudioCore` 之类的名字。
+
 ## 项目结构
 
 | 项目 | 职责 |
