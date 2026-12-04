@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-using MewAudio;
-
 using Xunit;
 
 namespace MewAudio.Tests
@@ -34,10 +32,7 @@ namespace MewAudio.Tests
         {
             try
             {
-                if (Directory.Exists(_testDir))
-                {
-                    Directory.Delete(_testDir,true);
-                }
+                if (Directory.Exists(_testDir)) Directory.Delete(_testDir,true);
             }
             catch
             {
