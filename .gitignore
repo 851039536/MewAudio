@@ -1,0 +1,43 @@
+## Visual Studio / .NET 构建产物
+.vs/
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+bld/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Ll]og/
+TestResults/
+*.binlog
+*.log
+
+## 用户级文件
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.DotSettings.user
+.vscode/
+.idea/
+
+## 包与中间产物
+*.nupkg
+*.snupkg
+*.nuspec.bak
+packages/repositories.config
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+## 操作系统
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

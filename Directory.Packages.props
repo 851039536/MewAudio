@@ -1,0 +1,16 @@
+<Project>
+  <!-- 中央版本管理（CPM）：csproj 中只写 <PackageReference Include="X" />，版本统一登记在这里。 -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 运行时依赖 -->
+    <PackageVersion Include="NAudio" Version="2.2.1" />
+
+    <!-- 测试依赖 -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="2.4.5" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <!-- 全部项目统一 net48 / C# 8：禁止 C# 9+ 语法（record、init、顶层语句、文件级 namespace 等） -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

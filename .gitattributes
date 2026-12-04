@@ -1,0 +1,17 @@
+# 统一按文本处理并按 LF 检出，避免 Windows 上把换行改成 CRLF
+* text=auto eol=lf
+
+*.cs      text diff=csharp
+*.csproj  text
+*.props   text
+*.sln     text
+*.md      text
+*.xml     text
+*.json    text
+*.config  text
+
+*.png     binary
+*.jpg     binary
+*.wav     binary
+*.dll     binary
+*.nupkg   binary

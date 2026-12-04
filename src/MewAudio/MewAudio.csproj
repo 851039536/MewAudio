@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>MewAudio</RootNamespace>
+    <AssemblyName>MewAudio</AssemblyName>
+    <Description>基于 NAudio 的 Windows 音频工具库：录音/播放、音量与静音控制、设备枚举、音频分析（分贝+主频率）与静音检测。</Description>
+    <Authors>MewAudio</Authors>
+    <Version>1.0.0</Version>
+    <PackageId>MewAudio</PackageId>
+    <PackageTags>audio;naudio;wasapi;recording;windows;net48</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio" />
+  </ItemGroup>
+</Project>
