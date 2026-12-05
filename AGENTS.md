@@ -25,7 +25,7 @@
 
 ```bash
 dotnet build MewAudio.sln -c Debug    # 0 warning / 0 error
-dotnet test  MewAudio.sln -c Debug    # 当前 64 passed
+dotnet test  MewAudio.sln -c Debug    # 当前 76 passed
 ```
 
 - 交付前至少跑通 build + test；测试失败不得声称完成。
@@ -74,6 +74,9 @@ dotnet test  MewAudio.sln -c Debug    # 当前 64 passed
 - 临时文件一律 `Path.GetTempPath()` + GUID，`Dispose` 中清理；禁止写死本机路径。
 - 不要写会改变用户音量/静音的“持久副作用”用例；现有往返用例都在 `finally` 中恢复原值，
   新增用例照此办理。
+- 可选集成听测用环境变量门控：`MEWAUDIO_LOOPBACK_TESTS=1`（WASAPI 回环）与
+  `MEWAUDIO_ACOUSTIC_TESTS=1`（扬声器→麦克风）。默认不得发声；开启后前置条件缺失应失败并给出
+  可操作信息；不得修改用户音量/静音。DTMF 标记音与解码阈值集中在 `DtmfMarker` / `DtmfDecoder`。
 
 ## 文档与提交
 

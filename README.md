@@ -184,7 +184,7 @@ AudioHelper
 
 ```bash
 dotnet build MewAudio.sln -c Debug     # 0 warning / 0 error
-dotnet test  MewAudio.sln -c Debug     # 64 passed
+dotnet test  MewAudio.sln -c Debug     # 76 passed
 ```
 
 - 音频分析/静音检测的用例使用**合成 WAV**（`tests/MewAudio.Tests/WavFixture.cs`），不需要声卡。
@@ -192,11 +192,37 @@ dotnet test  MewAudio.sln -c Debug     # 64 passed
 - 只跑非硬件用例：`dotnet test --filter "Category!=Hardware"`。
 - 也可以在 Visual Studio 2022 中打开 `MewAudio.sln` 构建与运行测试。
 
+### 自动化听测（替代人工听测）
+
+`PlayRecording` 的“是否有声音输出”原本依赖人耳确认。测试工程提供两层可选集成测试：
+程序合成标准 DTMF `123` 双音代替人声，播放/录制后按频率能量解码，不依赖语音识别或系统语音包。
+
+| 档位 | 开关 | 验证内容 | 前置条件 |
+|------|------|----------|----------|
+| WASAPI 回环 | `MEWAUDIO_LOOPBACK_TESTS=1` | `PlayMusic` → 系统混音 → `WasapiLoopbackCapture` → 解码；并用 `ContainsValidAudio` / `AnalyzeAudioFile` 分析真实捕获 | 默认播放设备可用、交互式桌面会话 |
+| 声学回路 | `MEWAUDIO_ACOUSTIC_TESTS=1` | 扬声器播放 `123` → 麦克风 `StartRecording` 录回 → 解码，验证物理出声 | 扬声器与麦克风实际连通 |
+
+```powershell
+$env:MEWAUDIO_LOOPBACK_TESTS=1; dotnet test MewAudio.sln -c Debug --filter "FullyQualifiedName~AudioLoopbackTests"
+$env:MEWAUDIO_ACOUSTIC_TESTS=1; dotnet test MewAudio.sln -c Debug --filter "FullyQualifiedName~AudioAcousticTests"
+```
+
+- 标记音为 8000Hz/16bit/单声道 WAV，数字 1/2/3 对应 DTMF 频率 697+1209、697+1336、697+1477Hz。
+- 默认 `dotnet test` **不发声**；未设置开关时两档打印跳过原因并通过。
+- 开启后缺少设备/端点会直接失败，错误信息包含峰值、端点角色与解码结果，便于定位。
+- 回环只能证明数字链路有信号（系统音量为 0 时回环是否受影响取决于驱动），**不能证明扬声器物理出声**；
+  要验证后者必须用声学档。
+- 不修改系统音量/静音；声学档受环境噪声、摆位、麦克风 AGC 影响，建议安静环境单独运行。
+- 覆盖：有没有声音、内容是否为 `123`、双声道是否都有信号、电平是否达标；
+  **不覆盖**主观音质（闷/刺/底噪）与失真度，后者需要 PESQ/POLQA 或人耳。
+
 ## 限制与注意事项
 
 - **仅 Windows**：依赖 WASAPI 与 `System.Media.SoundPlayer`。
 - **默认播放设备懒加载**：首次访问设备相关成员时解析默认播放设备，无声卡时会抛 `COMException`；纯计算成员不受影响。默认设备被切换后调用 `RefreshAudioDevice()` 生效（设备被拔掉会自动重新解析）。
 - **录音格式固定为 16bit PCM**：默认 8000Hz/单声道（`WaveInEvent` 默认值），可用带采样率的重载改成 44100Hz 等；暂不支持选择录音设备。
 - **`PlayMusic`/`PlayRecording` 只支持 wav**：`SoundPlayer` 底层是 WinMM `PlaySound`，不能解码 mp3 等格式。
-- **`PlayRecording` 需要交互**：内部 `MessageBox` 会阻塞，务必在 UI 线程调用。
+- **`PlayRecording` 需要交互**：内部 `MessageBox` 会阻塞，务必在 UI 线程调用；自动化听测覆盖的是其底层
+  `SoundPlayer` 播放路径，不会自动点击弹窗。
+- **回环不等于物理出声**：WASAPI 回环采的是系统混音，扬声器、线材、硬件静音是否正常仍需声学档或人耳确认。
 - **主频率为估算值**：过零率算法精度有限，生产环境建议自行接入 FFT。
